@@ -18,8 +18,6 @@ use hpke::OpModeR;
 use hpke::aead::{AeadCtxR, AesGcm128};
 use serde_json::Value;
 
-mod classified;
-
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../../../../fixtures/mlkem768-p256-go.json"))
         .expect("Go public fixture")

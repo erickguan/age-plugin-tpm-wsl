@@ -144,22 +144,9 @@ pub fn wrap(public: &[u8], file_key: &[u8]) -> io::Result<Wrapped> {
     })
 }
 
-/// Receiver errors retain the distinction between operational/input failure
-/// and a completed authentication check. Diagnostics never classify a failure.
-#[cfg(feature = "seed-restoration")]
-#[derive(Debug)]
-pub enum OpenFailure {
-    Operational(io::Error),
-    Authentication,
-}
-#[cfg(feature = "seed-restoration")]
-impl From<io::Error> for OpenFailure {
-    fn from(error: io::Error) -> Self {
-        Self::Operational(error)
-    }
-}
-
-/// Compatibility receiver: preserve the original io::Result interface.
+/// This adapter receives an already unsealed key and a Windows-owned agreement
+/// callback. It never requests a scalar, generates a receiver key or retries
+/// with another component. The caller must validate the PCP public identity.
 #[cfg(feature = "seed-restoration")]
 pub fn open(
     public: &[u8],
@@ -168,29 +155,12 @@ pub fn open(
     private: &aws_lc_rs::kem::DecapsulationKey,
     agree: impl FnOnce(&[u8; 65]) -> io::Result<Zeroizing<[u8; 32]>>,
 ) -> io::Result<Zeroizing<Vec<u8>>> {
-    open_classified(public, enc, body, private, agree).map_err(|failure| match failure {
-        OpenFailure::Operational(error) => error,
-        OpenFailure::Authentication => invalid("HPKE authentication failed"),
-    })
-}
-
-/// This adapter receives an already unsealed key and a Windows-owned agreement
-/// callback. It never requests a scalar, generates a receiver key or retries
-/// with another component. The caller must validate the PCP public identity.
-#[cfg(feature = "seed-restoration")]
-pub fn open_classified(
-    public: &[u8],
-    enc: &[u8],
-    body: &[u8],
-    private: &aws_lc_rs::kem::DecapsulationKey,
-    agree: impl FnOnce(&[u8; 65]) -> io::Result<Zeroizing<[u8; 32]>>,
-) -> Result<Zeroizing<Vec<u8>>, OpenFailure> {
     use hpke::{
         OpModeR,
         aead::{AeadCtxR, AeadTag},
     };
     if body.len() != 32 {
-        return Err(invalid("invalid age stanza body length").into());
+        return Err(invalid("invalid age stanza body length"));
     }
     validate_public(public)?;
     let enc_point = peer(enc)?;
@@ -203,7 +173,7 @@ pub fn open_classified(
         .as_ref()
         != &public[..1184]
     {
-        return Err(invalid("ML-KEM recipient mismatch").into());
+        return Err(invalid("ML-KEM recipient mismatch"));
     }
     let post_quantum_shared = private
         .decapsulate(aws_lc_rs::kem::Ciphertext::from(&enc[..1088]))
@@ -223,7 +193,7 @@ pub fn open_classified(
         .map_err(|_| invalid("invalid HPKE tag"))?;
     receiver
         .open_inout_detached(plain.as_mut_slice().into(), b"", &tag)
-        .map_err(|_| OpenFailure::Authentication)?;
+        .map_err(|_| invalid("HPKE authentication failed"))?;
     Ok(plain)
 }
 

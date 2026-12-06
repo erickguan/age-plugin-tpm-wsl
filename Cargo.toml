@@ -1,5 +1,5 @@
 [workspace]
-members = ["helper", "crates/post_quantum", "crates/custody-fs"]
+members = ["helper", "crates/post_quantum"]
 resolver = "3"
 
 [package]
@@ -29,14 +29,9 @@ poly1305 = { version = "=0.9.1", default-features = false, features = ["zeroize"
 hpke-sha2 = { package = "sha2", version = "=0.11.1", default-features = false, features = ["zeroize"] }
 
 [patch.crates-io]
-hkdf-v012 = { package = "hkdf", path = "vendor/crypto-memory/hkdf-0.12.4" }
-hkdf-v013 = { package = "hkdf", path = "vendor/crypto-memory/hkdf-0.13.0" }
-hmac-v012 = { package = "hmac", path = "vendor/crypto-memory/hmac-0.12.1" }
-hmac-v013 = { package = "hmac", path = "vendor/crypto-memory/hmac-0.13.0" }
-# Exact reviewed seed interface; source/patch hashes are retained under vendor/.
+# Opt-in ML-KEM seed restoration (Windows helper only) and KEM error-path wiping.
 aws-lc-rs = { path = "vendor/aws-lc-rs" }
-# Accepted protocol-buffer wiping and required-label refusal; exact source provenance.
-age-core = { path = "vendor/age-core" }
+# Stop wrapping when a client refuses required nonempty recipient labels.
 age-plugin = { path = "vendor/age-plugin" }
 
 [dev-dependencies]

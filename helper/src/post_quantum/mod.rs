@@ -16,14 +16,10 @@
 //! Only canonical public identities, inspection data and file keys leave here.
 type Result<T> = std::result::Result<T, String>;
 #[cfg(windows)]
-pub(crate) mod dispatch;
+mod fs;
 pub(crate) mod lifecycle;
 #[cfg(windows)]
-pub(crate) mod pcp;
-#[cfg(any(windows, test))]
-mod recovery;
-#[cfg(windows)]
-pub(crate) mod store;
+mod store;
 mod tpm;
 
 #[cfg(windows)]
@@ -96,14 +92,13 @@ fn seal(seed: &[u8; 64], identity: &Identity) -> Outcome<Record> {
 }
 #[cfg(windows)]
 fn open(record: &Record, enc: &[u8], body: &[u8]) -> Outcome<Zeroizing<Vec<u8>>> {
-    use pcp::Agreement;
     // Validate the ciphertext and actual PCP point before creating TPM objects.
     age_tpm_wsl_post_quantum::routing_tag(record.identity().public(), enc)
         .map_err(|_| "invalid post-quantum encapsulation")?;
     if body.len() != 32 {
         return Err("invalid post-quantum body size".into());
     }
-    let key = pcp::Existing::open(record.identity().name(), point(record.identity()))?;
+    let key = crate::cng::ExistingP256::open(record.identity().name(), point(record.identity()))?;
     let mut context = tpm::Context::new(tpm::Native::open()?);
     let operation = (|| -> Outcome<Zeroizing<Vec<u8>>> {
         let (parent, actual_parent) = context.parent()?;
@@ -119,19 +114,10 @@ fn open(record: &Record, enc: &[u8], body: &[u8]) -> Outcome<Zeroizing<Vec<u8>>>
         if public(&private, key.point())? != record.identity().public() {
             return Err("seed/public/PCP relation mismatch".into());
         }
-        age_tpm_wsl_post_quantum::open_classified(
-            record.identity().public(),
-            enc,
-            body,
-            &private,
-            |peer| key.agree(peer).map_err(std::io::Error::other),
-        )
-        .map_err(|failure| match failure {
-            age_tpm_wsl_post_quantum::OpenFailure::Authentication => Failure::authentication(),
-            age_tpm_wsl_post_quantum::OpenFailure::Operational(error) => {
-                Failure::from(format!("post-quantum receiver operation failed: {error}"))
-            }
+        age_tpm_wsl_post_quantum::open(record.identity().public(), enc, body, &private, |peer| {
+            key.agree(peer).map_err(std::io::Error::other)
         })
+        .map_err(|error| Failure::from(format!("post-quantum receiver operation failed: {error}")))
     })();
     // Drops/wipes any provisional plaintext if transient cleanup or close fails.
     context.complete(operation)
@@ -147,7 +133,57 @@ fn verify(record: &Record) -> Outcome<()> {
     Ok(())
 }
 
-/// The helper supplies bounded protocol data; dispatch owns request validation
-/// and maps cleanup failure to the fatal helper status.
+/// Dispatch post-quantum helper requests against the fixed per-user custody root,
+/// mapping cleanup failure to the fatal helper status.
 #[cfg(windows)]
-pub(super) use dispatch::dispatch;
+pub(super) fn dispatch(
+    request: &age_plugin_tpm_wsl::wire::Frame,
+) -> crate::cng::Result<Zeroizing<Vec<u8>>> {
+    use age_plugin_tpm_wsl::wire::{DELETE, INSPECT, PostQuantumRequest};
+    let result = (|| -> Outcome<Zeroizing<Vec<u8>>> {
+        if request.status != 0 {
+            return Err("invalid post-quantum request status".into());
+        }
+        if matches!(request.operation, INSPECT | DELETE) {
+            let identity =
+                Identity::parse(&request.payload).map_err(|_| "invalid post-quantum identity")?;
+            let store = store::Store::existing()?;
+            return if request.operation == INSPECT {
+                store.inspect(&identity).map(Zeroizing::new)
+            } else {
+                store.delete(&identity)?;
+                Ok(Zeroizing::new(Vec::new()))
+            };
+        }
+        match request
+            .post_quantum_request()
+            .map_err(|_| "invalid post-quantum request")?
+        {
+            PostQuantumRequest::Create { name } => Ok(Zeroizing::new(
+                store::Store::create_root()?.create(name)?.bytes().to_vec(),
+            )),
+            PostQuantumRequest::Recover { name } => {
+                let identity = store::Store::existing()?.recover(name)?;
+                eprintln!(
+                    "age-tpm-wsl-helper: explicit post-quantum recovery establishes a new public identity expectation; prior recipient continuity is not verified"
+                );
+                Ok(Zeroizing::new(identity.bytes().to_vec()))
+            }
+            PostQuantumRequest::Unwrap {
+                identity,
+                enc,
+                body,
+            } => store::Store::existing()?.unwrap(&identity, enc, body),
+        }
+    })();
+    result.map_err(|failure| {
+        // All messages originate from fixed validation text or numeric status.
+        // Never format seeds, raw agreement, file keys or ciphertext here.
+        eprintln!("age-tpm-wsl-helper: {}", failure.message);
+        if failure.cleanup_failed {
+            crate::cng::CLEANUP_FAILED
+        } else {
+            crate::cng::INVALID
+        }
+    })
+}

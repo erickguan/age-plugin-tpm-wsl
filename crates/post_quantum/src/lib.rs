@@ -23,11 +23,11 @@
 mod crypto;
 mod identity;
 
+#[cfg(feature = "seed-restoration")]
+pub use crypto::open;
 pub use crypto::{
     ENC_LEN, INFO, PUBLIC_LEN, Wrapped, routing_tag, validate_encapsulation, validate_public, wrap,
 };
-#[cfg(feature = "seed-restoration")]
-pub use crypto::{OpenFailure, open, open_classified};
 pub use identity::{
     IDENTITY_LEN, Identity, MAX_RECORD, NAME_LEN, RECIPIENT_LEN, Record, validate_name,
 };
